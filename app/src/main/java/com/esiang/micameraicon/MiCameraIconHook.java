@@ -29,7 +29,8 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
     private static final String TARGET = "com.android.camera";
     private static final String MODULE = "com.esiang.micameraicon";
     private static final String LAUNCHER = "com.google.android.apps.nexuslauncher";
-    private static final String[] CACHE_CLASSES = {
+    private static final String[] TARGET_CLASSES = {
+            "com.android.launcher3.icons.BaseIconFactory",
             "com.android.launcher3.icons.cache.BaseIconCache",
             "com.android.launcher3.icons.IconCache"
     };
@@ -45,34 +46,19 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         if (!LAUNCHER.equals(lpparam.packageName)) return;
         XposedBridge.log("MiCameraIcon: hooked " + LAUNCHER);
 
-        for (String clsName : CACHE_CLASSES) {
-            hookCacheClassMethods(clsName, lpparam.classLoader);
+        for (String clsName : TARGET_CLASSES) {
+            hookIconMethods(clsName, lpparam.classLoader);
         }
     }
 
-    private static void hookCacheClassMethods(String clsName, final ClassLoader hostLoader) {
+    private static void hookIconMethods(String clsName, final ClassLoader hostLoader) {
         try {
             Class<?> clazz = XposedHelpers.findClassIfExists(clsName, hostLoader);
-            if (clazz == null) {
-                XposedBridge.log("MiCameraIcon: class not found " + clsName);
-                return;
-            }
+            if (clazz == null) return;
             Method[] methods = clazz.getDeclaredMethods();
-            int hookedCount = 0;
+            int count = 0;
             for (final Method m : methods) {
                 if (Modifier.isAbstract(m.getModifiers())) continue;
-                Class<?>[] params = m.getParameterTypes();
-                boolean hasLai = false;
-                for (Class<?> p : params) {
-                    if (LauncherActivityInfo.class.isAssignableFrom(p)) {
-                        hasLai = true;
-                        break;
-                    }
-                }
-                String mName = m.getName().toLowerCase();
-                boolean interestingName = mName.contains("icon") || mName.contains("cache") || mName.contains("load");
-                if (!hasLai && !interestingName) continue;
-
                 try {
                     XposedBridge.hookMethod(m, new XC_MethodHook() {
                         @Override
@@ -98,44 +84,62 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                                     replaceBitmapFieldIfPresent(result, hostLoader, m);
                                 }
                             } catch (Throwable t) {
-                                XposedBridge.log("MiCameraIcon: hook err " + m.getName() + ": " + t);
+                                XposedBridge.log("MiCameraIcon: err " + m.getName() + ": " + t);
                             }
                         }
                     });
-                    hookedCount++;
+                    count++;
                 } catch (Throwable ignored) {
                 }
             }
-            XposedBridge.log("MiCameraIcon: hooked " + hookedCount + " methods in " + clazz.getSimpleName());
+            XposedBridge.log("MiCameraIcon: hooked " + count + " methods in " + clazz.getSimpleName());
         } catch (Throwable t) {
-            XposedBridge.log("MiCameraIcon: hookCacheClassMethods err " + clsName + ": " + t);
+            XposedBridge.log("MiCameraIcon: hookIconMethods err " + clsName + ": " + t);
         }
     }
 
     private static boolean isTargetCameraCall(XC_MethodHook.MethodHookParam param) {
-        if (param.args != null) {
-            for (Object arg : param.args) {
-                if (arg == null) continue;
-                if (arg instanceof LauncherActivityInfo) {
-                    LauncherActivityInfo lai = (LauncherActivityInfo) arg;
-                    if (lai.getApplicationInfo() != null && TARGET.equals(lai.getApplicationInfo().packageName)) {
+        if (param.args == null) return false;
+        for (Object arg : param.args) {
+            if (containsTargetCamera(arg, 0)) return true;
+        }
+        return false;
+    }
+
+    private static boolean containsTargetCamera(Object obj, int depth) {
+        if (obj == null || depth > 3) return false;
+        if (obj instanceof LauncherActivityInfo) {
+            LauncherActivityInfo lai = (LauncherActivityInfo) obj;
+            return lai.getApplicationInfo() != null && TARGET.equals(lai.getApplicationInfo().packageName);
+        }
+        if (obj instanceof ComponentName) {
+            return TARGET.equals(((ComponentName) obj).getPackageName());
+        }
+        if (obj instanceof ApplicationInfo) {
+            return TARGET.equals(((ApplicationInfo) obj).packageName);
+        }
+        if (obj instanceof CharSequence) {
+            String s = obj.toString();
+            return TARGET.equals(s) || s.startsWith(TARGET + "/");
+        }
+        Class<?> c = obj.getClass();
+        String cName = c.getName();
+        if (cName.startsWith("java.") || cName.startsWith("android.os.") || cName.startsWith("android.graphics.")) {
+            return false;
+        }
+        while (c != null && c != Object.class) {
+            for (Field f : c.getDeclaredFields()) {
+                if (Modifier.isStatic(f.getModifiers())) continue;
+                try {
+                    f.setAccessible(true);
+                    Object val = f.get(obj);
+                    if (val != null && containsTargetCamera(val, depth + 1)) {
                         return true;
                     }
-                } else if (arg instanceof ComponentName) {
-                    if (TARGET.equals(((ComponentName) arg).getPackageName())) {
-                        return true;
-                    }
-                } else if (arg instanceof ApplicationInfo) {
-                    if (TARGET.equals(((ApplicationInfo) arg).packageName)) {
-                        return true;
-                    }
-                } else if (arg instanceof CharSequence) {
-                    String s = arg.toString();
-                    if (TARGET.equals(s) || s.startsWith(TARGET + "/")) {
-                        return true;
-                    }
+                } catch (Throwable ignored) {
                 }
             }
+            c = c.getSuperclass();
         }
         return false;
     }
