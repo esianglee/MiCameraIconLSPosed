@@ -1,7 +1,9 @@
 package com.esiang.micameraicon;
 
 import android.app.Application;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.PackageItemInfo;
@@ -36,9 +38,15 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         if (!LAUNCHER.equals(lpparam.packageName)) return;
         XposedBridge.log("MiCameraIcon: hooked " + LAUNCHER);
 
+        Application app = getCurrentApplication();
+        PackageManager pm = app != null ? app.getPackageManager() : null;
+        ensureModuleResources(pm, lpparam.classLoader);
+
         hookLoadIcon(lpparam.classLoader);
         hookLoadUnbadgedIcon(lpparam.classLoader);
         hookLauncherActivityGetIcon(lpparam.classLoader);
+        hookLauncherActivityGetBadgedIcon(lpparam.classLoader);
+        hookPackageManagerIcons(lpparam.classLoader);
     }
 
     private static void hookLoadIcon(final ClassLoader hostLoader) {
@@ -54,7 +62,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             Drawable d = getPixelIcon(pm, hostLoader);
                             if (d != null) {
                                 param.setResult(d);
-                                XposedBridge.log("MiCameraIcon: replaced loadIcon for " + TARGET);
+                                XposedBridge.log("MiCameraIcon: replaced PackageItemInfo.loadIcon");
                             }
                         } catch (Throwable t) {
                             XposedBridge.log("MiCameraIcon: error in loadIcon: " + t);
@@ -79,7 +87,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             Drawable d = getPixelIcon(pm, hostLoader);
                             if (d != null) {
                                 param.setResult(d);
-                                XposedBridge.log("MiCameraIcon: replaced loadUnbadgedIcon for " + TARGET);
+                                XposedBridge.log("MiCameraIcon: replaced PackageItemInfo.loadUnbadgedIcon");
                             }
                         } catch (Throwable t) {
                             XposedBridge.log("MiCameraIcon: error in loadUnbadgedIcon: " + t);
@@ -106,7 +114,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             Drawable d = getPixelIcon(pm, hostLoader);
                             if (d != null) {
                                 param.setResult(d);
-                                XposedBridge.log("MiCameraIcon: replaced LauncherActivityInfo.getIcon for " + TARGET);
+                                XposedBridge.log("MiCameraIcon: replaced LauncherActivityInfo.getIcon");
                             }
                         } catch (Throwable t) {
                             XposedBridge.log("MiCameraIcon: error in getIcon: " + t);
@@ -115,6 +123,138 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                 });
         } catch (Throwable t) {
             XposedBridge.log("MiCameraIcon: failed hook getIcon: " + t);
+        }
+    }
+
+    private static void hookLauncherActivityGetBadgedIcon(final ClassLoader hostLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(LauncherActivityInfo.class, "getBadgedIcon", int.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            LauncherActivityInfo info = (LauncherActivityInfo) param.thisObject;
+                            if (info == null || info.getApplicationInfo() == null) return;
+                            if (!TARGET.equals(info.getApplicationInfo().packageName)) return;
+                            Application app = getCurrentApplication();
+                            PackageManager pm = app != null ? app.getPackageManager() : null;
+                            Drawable d = getPixelIcon(pm, hostLoader);
+                            if (d != null) {
+                                param.setResult(d);
+                                XposedBridge.log("MiCameraIcon: replaced LauncherActivityInfo.getBadgedIcon");
+                            }
+                        } catch (Throwable t) {
+                            XposedBridge.log("MiCameraIcon: error in getBadgedIcon: " + t);
+                        }
+                    }
+                });
+        } catch (Throwable t) {
+            XposedBridge.log("MiCameraIcon: failed hook getBadgedIcon: " + t);
+        }
+    }
+
+    private static void hookPackageManagerIcons(final ClassLoader hostLoader) {
+        XC_MethodHook stringHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    if (param.args.length > 0 && TARGET.equals(param.args[0])) {
+                        PackageManager pm = (PackageManager) param.thisObject;
+                        Drawable d = getPixelIcon(pm, hostLoader);
+                        if (d != null) {
+                            param.setResult(d);
+                            XposedBridge.log("MiCameraIcon: replaced PM.getApplicationIcon(String)");
+                        }
+                    }
+                } catch (Throwable t) {
+                    XposedBridge.log("MiCameraIcon: error in PM string icon: " + t);
+                }
+            }
+        };
+
+        XC_MethodHook appInfoHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    if (param.args.length > 0 && param.args[0] instanceof ApplicationInfo) {
+                        ApplicationInfo info = (ApplicationInfo) param.args[0];
+                        if (!TARGET.equals(info.packageName)) return;
+                        PackageManager pm = (PackageManager) param.thisObject;
+                        Drawable d = getPixelIcon(pm, hostLoader);
+                        if (d != null) {
+                            param.setResult(d);
+                            XposedBridge.log("MiCameraIcon: replaced PM.getApplicationIcon(ApplicationInfo)");
+                        }
+                    }
+                } catch (Throwable t) {
+                    XposedBridge.log("MiCameraIcon: error in PM appInfo icon: " + t);
+                }
+            }
+        };
+
+        XC_MethodHook componentHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    if (param.args.length > 0 && param.args[0] instanceof ComponentName) {
+                        ComponentName cn = (ComponentName) param.args[0];
+                        if (!TARGET.equals(cn.getPackageName())) return;
+                        PackageManager pm = (PackageManager) param.thisObject;
+                        Drawable d = getPixelIcon(pm, hostLoader);
+                        if (d != null) {
+                            param.setResult(d);
+                            XposedBridge.log("MiCameraIcon: replaced PM.getActivityIcon(ComponentName)");
+                        }
+                    }
+                } catch (Throwable t) {
+                    XposedBridge.log("MiCameraIcon: error in PM component icon: " + t);
+                }
+            }
+        };
+
+        XC_MethodHook intentHook = new XC_MethodHook() {
+            @Override
+            protected void afterHookedMethod(MethodHookParam param) {
+                try {
+                    if (param.args.length > 0 && param.args[0] instanceof Intent) {
+                        Intent intent = (Intent) param.args[0];
+                        String pkg = intent.getPackage();
+                        if (pkg == null && intent.getComponent() != null) {
+                            pkg = intent.getComponent().getPackageName();
+                        }
+                        if (!TARGET.equals(pkg)) return;
+                        PackageManager pm = (PackageManager) param.thisObject;
+                        Drawable d = getPixelIcon(pm, hostLoader);
+                        if (d != null) {
+                            param.setResult(d);
+                            XposedBridge.log("MiCameraIcon: replaced PM.getActivityIcon(Intent)");
+                        }
+                    }
+                } catch (Throwable t) {
+                    XposedBridge.log("MiCameraIcon: error in PM intent icon: " + t);
+                }
+            }
+        };
+
+        try {
+            XposedHelpers.findAndHookMethod("android.app.ApplicationPackageManager", hostLoader,
+                    "getApplicationIcon", String.class, stringHook);
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedHelpers.findAndHookMethod("android.app.ApplicationPackageManager", hostLoader,
+                    "getApplicationIcon", ApplicationInfo.class, appInfoHook);
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedHelpers.findAndHookMethod("android.app.ApplicationPackageManager", hostLoader,
+                    "getActivityIcon", ComponentName.class, componentHook);
+        } catch (Throwable ignored) {
+        }
+        try {
+            XposedHelpers.findAndHookMethod("android.app.ApplicationPackageManager", hostLoader,
+                    "getActivityIcon", Intent.class, intentHook);
+        } catch (Throwable ignored) {
         }
     }
 
