@@ -2,11 +2,14 @@ package com.esiang.micameraicon;
 
 import android.app.Application;
 import android.content.Context;
+import android.content.pm.LauncherActivityInfo;
 import android.content.pm.PackageItemInfo;
 import android.content.pm.PackageManager;
-import android.content.pm.LauncherActivityInfo;
+import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+
+import java.lang.reflect.Field;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -21,12 +24,12 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
 
     @Override
     public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
-        // The hook is deliberately active only inside Pixel Launcher.
         if (!"com.google.android.apps.nexuslauncher".equals(lpparam.packageName)) return;
         try {
             XposedHelpers.findAndHookMethod(PackageItemInfo.class, "loadIcon", PackageManager.class,
                 new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
                         Object item = param.thisObject;
                         if (!(item instanceof PackageItemInfo)) return;
                         PackageItemInfo info = (PackageItemInfo) item;
@@ -35,39 +38,59 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                         if (d != null) param.setResult(d);
                     }
                 });
-        } catch (Throwable t) { XposedBridge.log(t); }
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+        }
 
-        // Pixel Launcher can request icons through LauncherActivityInfo directly.
         try {
             XposedHelpers.findAndHookMethod(LauncherActivityInfo.class, "getIcon", int.class,
                 new XC_MethodHook() {
-                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
                         try {
                             LauncherActivityInfo info = (LauncherActivityInfo) param.thisObject;
                             if (!TARGET.equals(info.getApplicationInfo().packageName)) return;
                             Drawable d = getPixelIcon();
                             if (d != null) param.setResult(d);
-                        } catch (Throwable t) { XposedBridge.log(t); }
+                        } catch (Throwable t) {
+                            XposedBridge.log(t);
+                        }
                     }
                 });
-        } catch (Throwable t) { XposedBridge.log(t); }
+        } catch (Throwable t) {
+            XposedBridge.log(t);
+        }
+    }
+
+    private static int findMipmapId(Context moduleContext, String name) {
+        try {
+            Class<?> mipmapClass = Class.forName(MODULE + ".R$mipmap", true, moduleContext.getClassLoader());
+            Field field = mipmapClass.getField(name);
+            return field.getInt(null);
+        } catch (Throwable ignored) {
+            return 0;
+        }
     }
 
     private static Drawable getPixelIcon() {
-        if (pixelIcon != null) return pixelIcon.getConstantState() != null
-                ? pixelIcon.getConstantState().newDrawable().mutate() : pixelIcon;
+        if (pixelIcon != null) {
+            return pixelIcon.getConstantState() != null
+                    ? pixelIcon.getConstantState().newDrawable().mutate()
+                    : pixelIcon;
+        }
         try {
             Application app = de.robv.android.xposed.AndroidAppHelper.currentApplication();
             if (app == null) return null;
             Context moduleContext = app.createPackageContext(MODULE, Context.CONTEXT_IGNORE_SECURITY);
-            Drawable d;
+            Resources res = moduleContext.getResources();
+            int id;
             if (Build.VERSION.SDK_INT >= 26) {
-                int id = moduleContext.getResources().getIdentifier("ic_micamera", "mipmap", MODULE);
-                d = id != 0 ? moduleContext.getDrawable(id) : null;
+                id = findMipmapId(moduleContext, "ic_micamera");
             } else {
-                int id = moduleContext.getResources().getIdentifier("pixelcamera_foreground", "mipmap", MODULE);
-                d = id != 0 ? moduleContext.getResources().getDrawable(id) : null;
+                id = findMipmapId(moduleContext, "pixelcamera_foreground");
             }
+            if (id == 0) return null;
+            Drawable d = moduleContext.getDrawable(id);
             pixelIcon = d;
             return d;
         } catch (Throwable t) {
