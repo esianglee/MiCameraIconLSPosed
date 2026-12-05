@@ -37,6 +37,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
     private static volatile Resources cachedModuleRes;
     private static volatile String resolvedModuleApkPath;
     private static volatile boolean loggedListDetails = false;
+    private static volatile boolean loggedStack = false;
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
@@ -45,8 +46,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
 
         hookLoadIcon(lpparam.classLoader);
         hookLoadUnbadgedIcon(lpparam.classLoader);
-        hookLauncherActivityGetIcon(lpparam.classLoader);
-        hookLauncherActivityGetBadgedIcon(lpparam.classLoader);
+        hookAllLauncherActivityIconMethods(lpparam.classLoader);
         hookPackageManagerIcons(lpparam.classLoader);
         hookLauncherAppsActivityList(lpparam.classLoader);
     }
@@ -64,7 +64,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                     Drawable d = getPixelIcon(pm, hostLoader);
                     if (d != null) {
                         param.setResult(d);
-                        XposedBridge.log("MiCameraIcon: replaced PackageItemInfo.loadIcon (" + info.getClass().getSimpleName() + ")");
+                        XposedBridge.log("MiCameraIcon: replaced PackageItemInfo.loadIcon");
                     }
                 } catch (Throwable t) {
                     XposedBridge.log("MiCameraIcon: error in loadIcon: " + t);
@@ -74,8 +74,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
 
         try {
             XposedHelpers.findAndHookMethod(PackageItemInfo.class, "loadIcon", PackageManager.class, hook);
-        } catch (Throwable t) {
-            XposedBridge.log("MiCameraIcon: failed hook loadIcon(PM): " + t);
+        } catch (Throwable ignored) {
         }
         try {
             XposedHelpers.findAndHookMethod(PackageItemInfo.class, "loadIcon", PackageManager.class, boolean.class, hook);
@@ -103,58 +102,45 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                         }
                     }
                 });
-        } catch (Throwable t) {
-            XposedBridge.log("MiCameraIcon: failed hook loadUnbadgedIcon: " + t);
+        } catch (Throwable ignored) {
         }
     }
 
-    private static void hookLauncherActivityGetIcon(final ClassLoader hostLoader) {
-        try {
-            XposedHelpers.findAndHookMethod(LauncherActivityInfo.class, "getIcon", int.class,
-                new XC_MethodHook() {
+    private static void hookAllLauncherActivityIconMethods(final ClassLoader hostLoader) {
+        Method[] methods = LauncherActivityInfo.class.getDeclaredMethods();
+        for (final Method m : methods) {
+            String name = m.getName();
+            if (!"getIcon".equals(name) && !"getBadgedIcon".equals(name)) continue;
+            try {
+                XposedBridge.hookMethod(m, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         try {
                             LauncherActivityInfo info = (LauncherActivityInfo) param.thisObject;
                             if (info == null || info.getApplicationInfo() == null) return;
                             if (!TARGET.equals(info.getApplicationInfo().packageName)) return;
+                            if (!loggedStack) {
+                                loggedStack = true;
+                                Throwable tr = new Throwable("stack");
+                                StackTraceElement[] st = tr.getStackTrace();
+                                StringBuilder sb = new StringBuilder("MiCameraIcon: LAI." + m.getName() + " callers: ");
+                                for (int i = 1; i < Math.min(st.length, 7); i++) {
+                                    sb.append(st[i].getClassName()).append(".").append(st[i].getMethodName()).append(" <- ");
+                                }
+                                XposedBridge.log(sb.toString());
+                            }
                             Drawable d = getPixelIcon(getCurrentPackageManager(), hostLoader);
                             if (d != null) {
                                 param.setResult(d);
-                                XposedBridge.log("MiCameraIcon: replaced LauncherActivityInfo.getIcon");
+                                XposedBridge.log("MiCameraIcon: replaced LAI." + m.getName());
                             }
                         } catch (Throwable t) {
-                            XposedBridge.log("MiCameraIcon: error in getIcon: " + t);
+                            XposedBridge.log("MiCameraIcon: error in LAI." + m.getName() + ": " + t);
                         }
                     }
                 });
-        } catch (Throwable t) {
-            XposedBridge.log("MiCameraIcon: failed hook getIcon: " + t);
-        }
-    }
-
-    private static void hookLauncherActivityGetBadgedIcon(final ClassLoader hostLoader) {
-        try {
-            XposedHelpers.findAndHookMethod(LauncherActivityInfo.class, "getBadgedIcon", int.class,
-                new XC_MethodHook() {
-                    @Override
-                    protected void afterHookedMethod(MethodHookParam param) {
-                        try {
-                            LauncherActivityInfo info = (LauncherActivityInfo) param.thisObject;
-                            if (info == null || info.getApplicationInfo() == null) return;
-                            if (!TARGET.equals(info.getApplicationInfo().packageName)) return;
-                            Drawable d = getPixelIcon(getCurrentPackageManager(), hostLoader);
-                            if (d != null) {
-                                param.setResult(d);
-                                XposedBridge.log("MiCameraIcon: replaced LauncherActivityInfo.getBadgedIcon");
-                            }
-                        } catch (Throwable t) {
-                            XposedBridge.log("MiCameraIcon: error in getBadgedIcon: " + t);
-                        }
-                    }
-                });
-        } catch (Throwable t) {
-            XposedBridge.log("MiCameraIcon: failed hook getBadgedIcon: " + t);
+            } catch (Throwable ignored) {
+            }
         }
     }
 
@@ -171,8 +157,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             XposedBridge.log("MiCameraIcon: replaced PM.getApplicationIcon(String)");
                         }
                     }
-                } catch (Throwable t) {
-                    XposedBridge.log("MiCameraIcon: error in PM string icon: " + t);
+                } catch (Throwable ignored) {
                 }
             }
         };
@@ -191,8 +176,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             XposedBridge.log("MiCameraIcon: replaced PM.getApplicationIcon(ApplicationInfo)");
                         }
                     }
-                } catch (Throwable t) {
-                    XposedBridge.log("MiCameraIcon: error in PM appInfo icon: " + t);
+                } catch (Throwable ignored) {
                 }
             }
         };
@@ -211,8 +195,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             XposedBridge.log("MiCameraIcon: replaced PM.getActivityIcon(ComponentName)");
                         }
                     }
-                } catch (Throwable t) {
-                    XposedBridge.log("MiCameraIcon: error in PM component icon: " + t);
+                } catch (Throwable ignored) {
                 }
             }
         };
@@ -235,8 +218,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             XposedBridge.log("MiCameraIcon: replaced PM.getActivityIcon(Intent)");
                         }
                     }
-                } catch (Throwable t) {
-                    XposedBridge.log("MiCameraIcon: error in PM intent icon: " + t);
+                } catch (Throwable ignored) {
                 }
             }
         };
@@ -301,13 +283,11 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                                     }
                                 }
                             }
-                        } catch (Throwable t) {
-                            XposedBridge.log("MiCameraIcon: error in getActivityList: " + t);
+                        } catch (Throwable ignored) {
                         }
                     }
                 });
-        } catch (Throwable t) {
-            XposedBridge.log("MiCameraIcon: failed hook getActivityList: " + t);
+        } catch (Throwable ignored) {
         }
     }
 
