@@ -35,15 +35,12 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
     private static volatile ClassLoader cachedModuleLoader;
     private static volatile Resources cachedModuleRes;
     private static volatile String resolvedModuleApkPath;
+    private static volatile boolean loggedListProbe = false;
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
         if (!LAUNCHER.equals(lpparam.packageName)) return;
         XposedBridge.log("MiCameraIcon: hooked " + LAUNCHER);
-
-        Application app = getCurrentApplication();
-        PackageManager pm = app != null ? app.getPackageManager() : null;
-        ensureModuleResources(pm, lpparam.classLoader);
 
         hookLoadIcon(lpparam.classLoader);
         hookLoadUnbadgedIcon(lpparam.classLoader);
@@ -280,6 +277,13 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                                         if (lai.getApplicationInfo() != null
                                                 && TARGET.equals(lai.getApplicationInfo().packageName)) {
                                             XposedBridge.log("MiCameraIcon: observed LauncherApps.getActivityList for " + TARGET);
+                                            if (!loggedListProbe) {
+                                                loggedListProbe = true;
+                                                Application app = getCurrentApplication();
+                                                PackageManager pm = app != null ? app.getPackageManager() : null;
+                                                Drawable testD = getPixelIcon(pm, hostLoader);
+                                                XposedBridge.log("MiCameraIcon: probe getPixelIcon -> " + (testD != null));
+                                            }
                                             break;
                                         }
                                     }
