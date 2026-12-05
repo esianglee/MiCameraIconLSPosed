@@ -6,16 +6,19 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
+import android.content.pm.LauncherApps;
 import android.content.pm.PackageItemInfo;
 import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
+import android.os.UserHandle;
 
 import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.List;
 
 import dalvik.system.PathClassLoader;
 import de.robv.android.xposed.IXposedHookLoadPackage;
@@ -47,6 +50,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         hookLauncherActivityGetIcon(lpparam.classLoader);
         hookLauncherActivityGetBadgedIcon(lpparam.classLoader);
         hookPackageManagerIcons(lpparam.classLoader);
+        hookLauncherAppsActivityList(lpparam.classLoader);
     }
 
     private static void hookLoadIcon(final ClassLoader hostLoader) {
@@ -255,6 +259,39 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
             XposedHelpers.findAndHookMethod("android.app.ApplicationPackageManager", hostLoader,
                     "getActivityIcon", Intent.class, intentHook);
         } catch (Throwable ignored) {
+        }
+    }
+
+    private static void hookLauncherAppsActivityList(final ClassLoader hostLoader) {
+        try {
+            XposedHelpers.findAndHookMethod(LauncherApps.class, "getActivityList", String.class, UserHandle.class,
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            String pkgArg = (String) param.args[0];
+                            if (pkgArg != null && !TARGET.equals(pkgArg)) return;
+                            Object res = param.getResult();
+                            if (res instanceof List<?>) {
+                                List<?> list = (List<?>) res;
+                                for (Object item : list) {
+                                    if (item instanceof LauncherActivityInfo) {
+                                        LauncherActivityInfo lai = (LauncherActivityInfo) item;
+                                        if (lai.getApplicationInfo() != null
+                                                && TARGET.equals(lai.getApplicationInfo().packageName)) {
+                                            XposedBridge.log("MiCameraIcon: observed LauncherApps.getActivityList for " + TARGET);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (Throwable t) {
+                            XposedBridge.log("MiCameraIcon: error in getActivityList: " + t);
+                        }
+                    }
+                });
+        } catch (Throwable t) {
+            XposedBridge.log("MiCameraIcon: failed hook getActivityList: " + t);
         }
     }
 
