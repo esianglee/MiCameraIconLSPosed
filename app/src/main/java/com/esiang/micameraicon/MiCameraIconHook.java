@@ -9,6 +9,8 @@ import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
@@ -30,7 +32,6 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 
 public class MiCameraIconHook implements IXposedHookLoadPackage {
     private static final String TARGET = "com.android.camera";
-    private static final int TARGET_AI_ICON = 0x7f110004;
     private static final String MODULE = "com.esiang.micameraicon";
     private static final String LAUNCHER = "com.google.android.apps.nexuslauncher";
     private static final String[] TARGET_CLASSES = {
@@ -47,7 +48,6 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
     private static volatile ClassLoader cachedModuleLoader;
     private static volatile Resources cachedModuleRes;
     private static volatile String resolvedModuleApkPath;
-    private static volatile int loggedCallCount = 0;
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
@@ -72,41 +72,27 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                         @Override
                         protected void afterHookedMethod(MethodHookParam param) {
                             try {
-                                String sig = m.getDeclaringClass().getSimpleName() + "." + m.getName();
-                                if (loggedCallCount < 20 && isIconRelatedMethod(m.getName())) {
-                                    loggedCallCount++;
-                                    XposedBridge.log("MiCameraIcon: call[" + loggedCallCount + "] " + sig);
-                                }
-
-                                if (!isCameraRelated(param)) return;
-                                XposedBridge.log("MiCameraIcon: hit " + sig);
+                                if (!isStrictCameraCall(param)) return;
 
                                 Object result = param.getResult();
                                 if (result instanceof Drawable) {
                                     Drawable d = getPixelIcon(hostLoader);
                                     if (d != null) {
                                         param.setResult(d);
-                                        XposedBridge.log("MiCameraIcon: replaced Drawable in " + sig);
+                                        XposedBridge.log("MiCameraIcon: replaced Drawable in " + m.getName());
                                     }
                                     return;
                                 }
                                 if (result instanceof Bitmap) {
-                                    Bitmap bm = getPixelBitmap(hostLoader);
+                                    Bitmap bm = getCenteredPixelBitmap(hostLoader);
                                     if (bm != null) {
                                         param.setResult(bm);
-                                        XposedBridge.log("MiCameraIcon: replaced Bitmap in " + sig);
+                                        XposedBridge.log("MiCameraIcon: replaced Bitmap in " + m.getName());
                                     }
                                     return;
                                 }
-                                if (result != null) {
-                                    replaceBitmapFieldsDeep(result, hostLoader, sig, 0, newSet());
-                                }
-                                if (param.args != null) {
-                                    for (Object arg : param.args) {
-                                        if (arg != null && !isAndroidOrJavaType(arg)) {
-                                            replaceBitmapFieldsDeep(arg, hostLoader, sig + "(arg)", 0, newSet());
-                                        }
-                                    }
+                                if (result != null && !isAndroidOrJavaType(result)) {
+                                    replaceIconBitmapInResult(result, hostLoader, m.getName(), 0, newSet());
                                 }
                             } catch (Throwable t) {
                                 XposedBridge.log("MiCameraIcon: err " + m.getName() + ": " + t);
@@ -124,12 +110,6 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static boolean isIconRelatedMethod(String name) {
-        String lower = name.toLowerCase();
-        return lower.contains("icon") || lower.contains("bitmap") || lower.contains("drawable")
-                || lower.contains("cache") || lower.contains("load") || lower.contains("create");
-    }
-
     private static Set<Object> newSet() {
         return Collections.newSetFromMap(new IdentityHashMap<Object, Boolean>());
     }
@@ -140,22 +120,19 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                 || name.startsWith("android.os.") || name.startsWith("android.graphics.");
     }
 
-    private static boolean isCameraRelated(XC_MethodHook.MethodHookParam param) {
-        if (param.args == null) return false;
+    private static boolean isStrictCameraCall(XC_MethodHook.MethodHookParam param) {
+        if (param.args == null || param.args.length == 0) return false;
         Set<Object> visited = newSet();
         for (Object arg : param.args) {
-            if (matchesCamera(arg, 0, visited)) return true;
+            if (matchesStrictCamera(arg, 0, visited)) return true;
         }
         return false;
     }
 
-    private static boolean matchesCamera(Object obj, int depth, Set<Object> visited) {
-        if (obj == null || depth > 5 || visited.contains(obj)) return false;
+    private static boolean matchesStrictCamera(Object obj, int depth, Set<Object> visited) {
+        if (obj == null || depth > 4 || visited.contains(obj)) return false;
         visited.add(obj);
 
-        if (obj instanceof Integer) {
-            return ((Integer) obj) == TARGET_AI_ICON;
-        }
         if (obj instanceof LauncherActivityInfo) {
             LauncherActivityInfo lai = (LauncherActivityInfo) obj;
             return lai.getApplicationInfo() != null && TARGET.equals(lai.getApplicationInfo().packageName);
@@ -164,8 +141,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
             return TARGET.equals(((ComponentName) obj).getPackageName());
         }
         if (obj instanceof ApplicationInfo) {
-            ApplicationInfo ai = (ApplicationInfo) obj;
-            return TARGET.equals(ai.packageName) || ai.icon == TARGET_AI_ICON;
+            return TARGET.equals(((ApplicationInfo) obj).packageName);
         }
         if (obj instanceof CharSequence) {
             String s = obj.toString();
@@ -174,7 +150,8 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
 
         Class<?> c = obj.getClass();
         String cName = c.getName();
-        if (cName.startsWith("java.") || cName.startsWith("android.os.") || cName.startsWith("android.graphics.")) {
+        if (cName.startsWith("java.") || cName.startsWith("android.content.")
+                || cName.startsWith("android.os.") || cName.startsWith("android.graphics.")) {
             return false;
         }
 
@@ -184,7 +161,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                 try {
                     f.setAccessible(true);
                     Object val = f.get(obj);
-                    if (val != null && matchesCamera(val, depth + 1, visited)) {
+                    if (val != null && matchesStrictCamera(val, depth + 1, visited)) {
                         return true;
                     }
                 } catch (Throwable ignored) {
@@ -195,26 +172,27 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         return false;
     }
 
-    private static void replaceBitmapFieldsDeep(Object obj, ClassLoader hostLoader, String tag, int depth, Set<Object> visited) {
-        if (obj == null || depth > 3 || visited.contains(obj)) return;
+    private static void replaceIconBitmapInResult(Object obj, ClassLoader hostLoader, String methodName, int depth, Set<Object> visited) {
+        if (obj == null || depth > 2 || visited.contains(obj)) return;
         visited.add(obj);
-        Bitmap replacement = getPixelBitmap(hostLoader);
+        Bitmap replacement = getCenteredPixelBitmap(hostLoader);
         if (replacement == null) return;
 
         Class<?> c = obj.getClass();
         while (c != null && c != Object.class) {
             for (Field f : c.getDeclaredFields()) {
                 if (Modifier.isStatic(f.getModifiers())) continue;
+                String fName = f.getName().toLowerCase();
                 try {
                     f.setAccessible(true);
                     Object val = f.get(obj);
                     if (val instanceof Bitmap) {
-                        if (val != replacement) {
+                        if ((fName.equals("icon") || fName.contains("icon")) && val != replacement) {
                             f.set(obj, replacement);
-                            XposedBridge.log("MiCameraIcon: replaced Bitmap field '" + f.getName() + "' in " + tag);
+                            XposedBridge.log("MiCameraIcon: replaced icon field '" + f.getName() + "' in " + methodName);
                         }
-                    } else if (val != null && !isAndroidOrJavaType(val)) {
-                        replaceBitmapFieldsDeep(val, hostLoader, tag, depth + 1, visited);
+                    } else if (val != null && !isAndroidOrJavaType(val) && (fName.contains("icon") || fName.contains("info") || fName.contains("entry"))) {
+                        replaceIconBitmapInResult(val, hostLoader, methodName, depth + 1, visited);
                     }
                 } catch (Throwable ignored) {
                 }
@@ -355,23 +333,38 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static Bitmap getPixelBitmap(ClassLoader hostLoader) {
+    private static Bitmap getCenteredPixelBitmap(ClassLoader hostLoader) {
         if (pixelBitmap != null && !pixelBitmap.isRecycled()) {
             return pixelBitmap;
         }
         Drawable d = getPixelIcon(hostLoader);
         if (d == null) return null;
+
+        final int size = 256;
+        Bitmap out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(out);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+
         if (d instanceof BitmapDrawable && ((BitmapDrawable) d).getBitmap() != null) {
-            pixelBitmap = ((BitmapDrawable) d).getBitmap();
-            return pixelBitmap;
+            Bitmap src = ((BitmapDrawable) d).getBitmap();
+            int sw = src.getWidth();
+            int sh = src.getHeight();
+            if (sw > 0 && sh > 0) {
+                float scale = Math.min((float) size / sw, (float) size / sh);
+                int dw = Math.round(sw * scale);
+                int dh = Math.round(sh * scale);
+                int left = (size - dw) / 2;
+                int top = (size - dh) / 2;
+                canvas.drawBitmap(src, new Rect(0, 0, sw, sh), new Rect(left, top, left + dw, top + dh), paint);
+                pixelBitmap = out;
+                return pixelBitmap;
+            }
         }
-        int w = d.getIntrinsicWidth() > 0 ? d.getIntrinsicWidth() : 192;
-        int h = d.getIntrinsicHeight() > 0 ? d.getIntrinsicHeight() : 192;
-        Bitmap bm = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888);
-        Canvas canvas = new Canvas(bm);
-        d.setBounds(0, 0, canvas.getWidth(), canvas.getHeight());
-        d.draw(canvas);
-        pixelBitmap = bm;
+
+        Drawable copy = d.getConstantState() != null ? d.getConstantState().newDrawable().mutate() : d;
+        copy.setBounds(0, 0, size, size);
+        copy.draw(canvas);
+        pixelBitmap = out;
         return pixelBitmap;
     }
 }
