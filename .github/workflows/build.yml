@@ -21,13 +21,13 @@ jobs:
           distribution: temurin
           java-version: "17"
 
-      - name: Install Gradle 8.4 and Build APK
+      - name: Install Gradle 8.9 and Build APK
         run: |
-          curl -fsSL https://services.gradle.org/distributions/gradle-8.4-bin.zip -o gradle.zip
+          curl -fsSL https://services.gradle.org/distributions/gradle-8.9-bin.zip -o gradle.zip
           unzip -q gradle.zip -d /opt/gradle
-          export PATH="/opt/gradle/gradle-8.4/bin:$PATH"
+          export PATH="/opt/gradle/gradle-8.9/bin:$PATH"
           if [ ! -f "./gradlew" ]; then
-            gradle wrapper --gradle-version 8.4 --distribution-type bin
+            gradle wrapper --gradle-version 8.9 --distribution-type bin
           fi
           chmod +x ./gradlew
           ./gradlew assembleDebug --stacktrace
