@@ -1,0 +1,78 @@
+package com.esiang.micameraicon;
+
+import android.app.Application;
+import android.content.Context;
+import android.content.pm.PackageItemInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.LauncherActivityInfo;
+import android.graphics.drawable.Drawable;
+import android.os.Build;
+
+import de.robv.android.xposed.IXposedHookLoadPackage;
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+import de.robv.android.xposed.callbacks.XC_LoadPackage;
+
+public class MiCameraIconHook implements IXposedHookLoadPackage {
+    private static final String TARGET = "com.android.camera";
+    private static final String MODULE = "com.esiang.micameraicon";
+    private static volatile Drawable pixelIcon;
+
+    @Override
+    public void handleLoadPackage(XC_LoadPackage.LoadPackageParam lpparam) {
+        // The hook is deliberately active only inside Pixel Launcher.
+        if (!"com.google.android.apps.nexuslauncher".equals(lpparam.packageName)) return;
+        try {
+            XposedHelpers.findAndHookMethod(PackageItemInfo.class, "loadIcon", PackageManager.class,
+                new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        Object item = param.thisObject;
+                        if (!(item instanceof PackageItemInfo)) return;
+                        PackageItemInfo info = (PackageItemInfo) item;
+                        if (!TARGET.equals(info.packageName)) return;
+                        Drawable d = getPixelIcon();
+                        if (d != null) param.setResult(d);
+                    }
+                });
+        } catch (Throwable t) { XposedBridge.log(t); }
+
+        // Pixel Launcher can request icons through LauncherActivityInfo directly.
+        try {
+            XposedHelpers.findAndHookMethod(LauncherActivityInfo.class, "getIcon", int.class,
+                new XC_MethodHook() {
+                    @Override protected void afterHookedMethod(MethodHookParam param) {
+                        try {
+                            LauncherActivityInfo info = (LauncherActivityInfo) param.thisObject;
+                            if (!TARGET.equals(info.getApplicationInfo().packageName)) return;
+                            Drawable d = getPixelIcon();
+                            if (d != null) param.setResult(d);
+                        } catch (Throwable t) { XposedBridge.log(t); }
+                    }
+                });
+        } catch (Throwable t) { XposedBridge.log(t); }
+    }
+
+    private static Drawable getPixelIcon() {
+        if (pixelIcon != null) return pixelIcon.getConstantState() != null
+                ? pixelIcon.getConstantState().newDrawable().mutate() : pixelIcon;
+        try {
+            Application app = de.robv.android.xposed.AndroidAppHelper.currentApplication();
+            if (app == null) return null;
+            Context moduleContext = app.createPackageContext(MODULE, Context.CONTEXT_IGNORE_SECURITY);
+            Drawable d;
+            if (Build.VERSION.SDK_INT >= 26) {
+                int id = moduleContext.getResources().getIdentifier("ic_micamera", "mipmap", MODULE);
+                d = id != 0 ? moduleContext.getDrawable(id) : null;
+            } else {
+                int id = moduleContext.getResources().getIdentifier("pixelcamera_foreground", "mipmap", MODULE);
+                d = id != 0 ? moduleContext.getResources().getDrawable(id) : null;
+            }
+            pixelIcon = d;
+            return d;
+        } catch (Throwable t) {
+            XposedBridge.log("MiCameraIcon: cannot load module icon: " + t);
+            return null;
+        }
+    }
+}
