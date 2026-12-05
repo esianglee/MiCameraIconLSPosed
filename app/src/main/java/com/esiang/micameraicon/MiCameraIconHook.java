@@ -28,13 +28,12 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
     private static volatile Drawable pixelIcon;
     private static volatile ClassLoader cachedModuleLoader;
     private static volatile Resources cachedModuleRes;
+    private static volatile String resolvedModuleApkPath;
 
     @Override
     public void handleLoadPackage(final XC_LoadPackage.LoadPackageParam lpparam) {
-        XposedBridge.log("MiCameraIcon: handleLoadPackage -> " + lpparam.packageName);
         if (!LAUNCHER.equals(lpparam.packageName)) return;
-
-        prepareModuleResources(lpparam);
+        XposedBridge.log("MiCameraIcon: hooked " + LAUNCHER);
 
         try {
             XposedHelpers.findAndHookMethod(PackageItemInfo.class, "loadIcon", PackageManager.class,
@@ -46,12 +45,11 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             if (!(item instanceof PackageItemInfo)) return;
                             PackageItemInfo info = (PackageItemInfo) item;
                             if (!TARGET.equals(info.packageName)) return;
-                            Drawable d = getPixelIcon();
+                            PackageManager pm = (PackageManager) param.args[0];
+                            Drawable d = getPixelIcon(pm, lpparam.classLoader);
                             if (d != null) {
                                 param.setResult(d);
                                 XposedBridge.log("MiCameraIcon: replaced PackageItemInfo.loadIcon for " + TARGET);
-                            } else {
-                                XposedBridge.log("MiCameraIcon: getPixelIcon() returned null in loadIcon");
                             }
                         } catch (Throwable t) {
                             XposedBridge.log("MiCameraIcon: error in loadIcon hook: " + t);
@@ -71,12 +69,12 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                             LauncherActivityInfo info = (LauncherActivityInfo) param.thisObject;
                             if (info == null || info.getApplicationInfo() == null) return;
                             if (!TARGET.equals(info.getApplicationInfo().packageName)) return;
-                            Drawable d = getPixelIcon();
+                            Application app = getCurrentApplication();
+                            PackageManager pm = app != null ? app.getPackageManager() : null;
+                            Drawable d = getPixelIcon(pm, lpparam.classLoader);
                             if (d != null) {
                                 param.setResult(d);
                                 XposedBridge.log("MiCameraIcon: replaced LauncherActivityInfo.getIcon for " + TARGET);
-                            } else {
-                                XposedBridge.log("MiCameraIcon: getPixelIcon() returned null in getIcon");
                             }
                         } catch (Throwable t) {
                             XposedBridge.log("MiCameraIcon: error in getIcon hook: " + t);
@@ -85,43 +83,6 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                 });
         } catch (Throwable t) {
             XposedBridge.log("MiCameraIcon: failed hooking getIcon: " + t);
-        }
-    }
-
-    private static void prepareModuleResources(XC_LoadPackage.LoadPackageParam lpparam) {
-        try {
-            String apkPath = null;
-            if (lpparam.appInfo != null && lpparam.appInfo.sourceDir != null) {
-                apkPath = lpparam.appInfo.sourceDir;
-            }
-            if (apkPath == null && lpparam.classLoader != null) {
-                // 尝试从 Xposed 注入的 LoadedApk / PathClassLoader 线索中查找模块路径
-                Object pathList = XposedHelpers.getObjectField(lpparam.classLoader, "pathList");
-                Object[] dexElements = (Object[]) XposedHelpers.getObjectField(pathList, "dexElements");
-                if (dexElements != null) {
-                    for (Object element : dexElements) {
-                        Object dexFile = XposedHelpers.getObjectField(element, "dexFile");
-                        if (dexFile != null) {
-                            String name = (String) XposedHelpers.callMethod(dexFile, "getName");
-                            if (name != null && name.contains(MODULE)) {
-                                apkPath = name;
-                                break;
-                            }
-                        }
-                    }
-                }
-            }
-            if (apkPath != null) {
-                cachedModuleLoader = new PathClassLoader(apkPath, lpparam.classLoader);
-                AssetManager assetManager = AssetManager.class.newInstance();
-                Method addAssetPath = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
-                addAssetPath.setAccessible(true);
-                addAssetPath.invoke(assetManager, apkPath);
-                cachedModuleRes = new Resources(assetManager, null, null);
-                XposedBridge.log("MiCameraIcon: prepared module resources from " + apkPath);
-            }
-        } catch (Throwable t) {
-            XposedBridge.log("MiCameraIcon: prepareModuleResources note: " + t);
         }
     }
 
@@ -139,6 +100,68 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         return null;
     }
 
+    private static String resolveModuleApkPath(PackageManager pm) {
+        if (resolvedModuleApkPath != null) return resolvedModuleApkPath;
+        try {
+            if (pm != null) {
+                ApplicationInfo modInfo = pm.getApplicationInfo(MODULE, 0);
+                if (modInfo != null && modInfo.sourceDir != null) {
+                    resolvedModuleApkPath = modInfo.sourceDir;
+                    XposedBridge.log("MiCameraIcon: found module apk -> " + resolvedModuleApkPath);
+                    return resolvedModuleApkPath;
+                }
+            }
+        } catch (Throwable t) {
+            XposedBridge.log("MiCameraIcon: getApplicationInfo failed: " + t);
+        }
+
+        // 兜底：从 /data/app 查找模块安装包路径
+        try {
+            java.io.File dataApp = new java.io.File("/data/app");
+            if (dataApp.exists() && dataApp.isDirectory()) {
+                String match = findApkRecursive(dataApp, MODULE);
+                if (match != null) {
+                    resolvedModuleApkPath = match;
+                    XposedBridge.log("MiCameraIcon: found module apk via /data/app -> " + resolvedModuleApkPath);
+                    return resolvedModuleApkPath;
+                }
+            }
+        } catch (Throwable t) {
+            XposedBridge.log("MiCameraIcon: scan /data/app failed: " + t);
+        }
+        return null;
+    }
+
+    private static String findApkRecursive(java.io.File dir, String pkgName) {
+        java.io.File[] files = dir.listFiles();
+        if (files == null) return null;
+        for (java.io.File f : files) {
+            if (f.isDirectory()) {
+                String found = findApkRecursive(f, pkgName);
+                if (found != null) return found;
+            } else if (f.getName().endsWith(".apk") && f.getAbsolutePath().contains(pkgName)) {
+                return f.getAbsolutePath();
+            }
+        }
+        return null;
+    }
+
+    private static void ensureModuleResources(PackageManager pm, ClassLoader hostLoader) {
+        if (cachedModuleRes != null && cachedModuleLoader != null) return;
+        String apkPath = resolveModuleApkPath(pm);
+        if (apkPath == null) return;
+        try {
+            cachedModuleLoader = new PathClassLoader(apkPath, hostLoader);
+            AssetManager assetManager = AssetManager.class.newInstance();
+            Method addAssetPath = AssetManager.class.getDeclaredMethod("addAssetPath", String.class);
+            addAssetPath.setAccessible(true);
+            addAssetPath.invoke(assetManager, apkPath);
+            cachedModuleRes = new Resources(assetManager, null, null);
+        } catch (Throwable t) {
+            XposedBridge.log("MiCameraIcon: build module resources failed: " + t);
+        }
+    }
+
     private static int findMipmapId(ClassLoader loader, String name) {
         if (loader == null) return 0;
         try {
@@ -150,7 +173,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static Drawable getPixelIcon() {
+    private static Drawable getPixelIcon(PackageManager pm, ClassLoader hostLoader) {
         if (pixelIcon != null) {
             return pixelIcon.getConstantState() != null
                     ? pixelIcon.getConstantState().newDrawable().mutate()
@@ -160,6 +183,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         try {
             Application app = getCurrentApplication();
             if (app != null) {
+                if (pm == null) pm = app.getPackageManager();
                 Context moduleContext = app.createPackageContext(MODULE, Context.CONTEXT_IGNORE_SECURITY);
                 int id = findMipmapId(moduleContext.getClassLoader(), resName);
                 if (id != 0) {
@@ -171,6 +195,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                 }
             }
 
+            ensureModuleResources(pm, hostLoader);
             if (cachedModuleRes != null && cachedModuleLoader != null) {
                 int id = findMipmapId(cachedModuleLoader, resName);
                 if (id != 0) {
@@ -182,9 +207,8 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                         return d;
                     }
                 }
+                XposedBridge.log("MiCameraIcon: mipmap '" + resName + "' not found in module (id=" + id + ")");
             }
-
-            XposedBridge.log("MiCameraIcon: could not load drawable '" + resName + "'");
             return null;
         } catch (Throwable t) {
             XposedBridge.log("MiCameraIcon: cannot load module icon: " + t);
