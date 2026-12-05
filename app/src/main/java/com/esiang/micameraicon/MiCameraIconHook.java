@@ -5,11 +5,11 @@ import android.content.Context;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.PackageItemInfo;
 import android.content.pm.PackageManager;
-import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
 import android.os.Build;
 
 import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -62,6 +62,20 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static Application getCurrentApplication() {
+        try {
+            Class<?> activityThreadClass = Class.forName("android.app.ActivityThread");
+            Method currentAppMethod = activityThreadClass.getDeclaredMethod("currentApplication");
+            currentAppMethod.setAccessible(true);
+            Object app = currentAppMethod.invoke(null);
+            if (app instanceof Application) {
+                return (Application) app;
+            }
+        } catch (Throwable ignored) {
+        }
+        return null;
+    }
+
     private static int findMipmapId(Context moduleContext, String name) {
         try {
             Class<?> mipmapClass = Class.forName(MODULE + ".R$mipmap", true, moduleContext.getClassLoader());
@@ -79,10 +93,9 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                     : pixelIcon;
         }
         try {
-            Application app = de.robv.android.xposed.AndroidAppHelper.currentApplication();
+            Application app = getCurrentApplication();
             if (app == null) return null;
             Context moduleContext = app.createPackageContext(MODULE, Context.CONTEXT_IGNORE_SECURITY);
-            Resources res = moduleContext.getResources();
             int id;
             if (Build.VERSION.SDK_INT >= 26) {
                 id = findMipmapId(moduleContext, "ic_micamera");
