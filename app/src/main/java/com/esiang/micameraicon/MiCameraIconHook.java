@@ -3,13 +3,10 @@ package com.esiang.micameraicon;
 import android.app.Application;
 import android.content.ComponentName;
 import android.content.Context;
-import android.content.Intent;
 import android.content.pm.ActivityInfo;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.LauncherActivityInfo;
 import android.content.pm.LauncherApps;
-import android.content.pm.PackageItemInfo;
-import android.content.pm.PackageManager;
 import android.content.res.AssetManager;
 import android.content.res.Resources;
 import android.graphics.drawable.Drawable;
@@ -47,24 +44,22 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         XposedBridge.log("MiCameraIcon: hooked " + LAUNCHER);
 
         hookLauncherAppsActivityList(lpparam.classLoader);
-        scanIconClassesOnce(lpparam.classLoader);
+        scanIconCacheClassesOnce(lpparam.classLoader);
     }
 
-    private static void scanIconClassesOnce(final ClassLoader hostLoader) {
+    private static void scanIconCacheClassesOnce(final ClassLoader hostLoader) {
         if (scannedLauncherClasses) return;
         scannedLauncherClasses = true;
         try {
             if (!(hostLoader instanceof BaseDexClassLoader)) {
-                XposedBridge.log("MiCameraIcon: hostLoader is not BaseDexClassLoader: " + hostLoader);
+                XposedBridge.log("MiCameraIcon: hostLoader is not BaseDexClassLoader");
                 return;
             }
             Object pathList = XposedHelpers.getObjectField(hostLoader, "pathList");
             Object[] dexElements = (Object[]) XposedHelpers.getObjectField(pathList, "dexElements");
             if (dexElements == null) return;
 
-            StringBuilder matched = new StringBuilder("MiCameraIcon: icon classes -> ");
-            int count = 0;
-
+            int idx = 0;
             for (Object element : dexElements) {
                 Object dexFile = XposedHelpers.getObjectField(element, "dexFile");
                 if (dexFile == null) continue;
@@ -72,18 +67,18 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                 while (entries != null && entries.hasMoreElements()) {
                     String clsName = entries.nextElement();
                     String lower = clsName.toLowerCase();
-                    if ((lower.contains("iconcache") || lower.contains("baseiconcache") || lower.contains("iconfactory"))
+                    if ((lower.contains("iconcache") || lower.contains("baseiconcache"))
                             && !clsName.contains("$")) {
-                        matched.append(clsName).append(" | ");
-                        count++;
-                        if (count >= 15) break;
+                        XposedBridge.log("MiCameraIcon: cacheCls[" + (idx++) + "] = " + clsName);
+                        if (idx >= 12) return;
                     }
                 }
-                if (count >= 15) break;
             }
-            XposedBridge.log(count > 0 ? matched.toString() : "MiCameraIcon: no iconcache/iconfactory class found");
+            if (idx == 0) {
+                XposedBridge.log("MiCameraIcon: no *IconCache class found");
+            }
         } catch (Throwable t) {
-            XposedBridge.log("MiCameraIcon: scan classes error: " + t);
+            XposedBridge.log("MiCameraIcon: scan cache classes error: " + t);
         }
     }
 
@@ -147,16 +142,12 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static PackageManager getCurrentPackageManager() {
-        Application app = getCurrentApplication();
-        return app != null ? app.getPackageManager() : null;
-    }
-
-    private static String resolveModuleApkPath(PackageManager pm) {
+    private static String resolveModuleApkPath() {
         if (resolvedModuleApkPath != null) return resolvedModuleApkPath;
         try {
-            if (pm != null) {
-                ApplicationInfo modInfo = pm.getApplicationInfo(MODULE, 0);
+            Application app = getCurrentApplication();
+            if (app != null) {
+                ApplicationInfo modInfo = app.getPackageManager().getApplicationInfo(MODULE, 0);
                 if (modInfo != null && modInfo.sourceDir != null) {
                     resolvedModuleApkPath = modInfo.sourceDir;
                     return resolvedModuleApkPath;
@@ -193,9 +184,9 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static void ensureModuleResources(PackageManager pm, ClassLoader hostLoader) {
+    private static void ensureModuleResources(ClassLoader hostLoader) {
         if (cachedModuleRes != null && cachedModuleLoader != null) return;
-        String apkPath = resolveModuleApkPath(pm);
+        String apkPath = resolveModuleApkPath();
         if (apkPath == null) return;
         try {
             cachedModuleLoader = new PathClassLoader(apkPath, hostLoader);
@@ -239,7 +230,7 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
         return null;
     }
 
-    private static Drawable getPixelIcon(PackageManager pm, ClassLoader hostLoader) {
+    private static Drawable getPixelIcon(ClassLoader hostLoader) {
         if (pixelIcon != null) {
             return pixelIcon.getConstantState() != null
                     ? pixelIcon.getConstantState().newDrawable().mutate()
@@ -250,12 +241,10 @@ public class MiCameraIconHook implements IXposedHookLoadPackage {
                 : new String[]{"pixelcamera_foreground", "ic_micamera"};
         try {
             Application app = getCurrentApplication();
-            Context moduleContext = null;
-            if (app != null) {
-                if (pm == null) pm = app.getPackageManager();
-                moduleContext = app.createPackageContext(MODULE, Context.CONTEXT_IGNORE_SECURITY);
-            }
-            ensureModuleResources(pm, hostLoader);
+            Context moduleContext = app != null
+                    ? app.createPackageContext(MODULE, Context.CONTEXT_IGNORE_SECURITY)
+                    : null;
+            ensureModuleResources(hostLoader);
 
             for (String name : candidates) {
                 Drawable d = loadDrawableByName(moduleContext, name);
